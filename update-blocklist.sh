@@ -43,11 +43,23 @@ sudo ipset create "${IPSET_NAME}_new" hash:net hashsize "$HASHSIZE" maxelem "$MA
 sort -u "$TMP_LIST" | awk '{print "add '"${IPSET_NAME}_new"' " $0}' > "$RESTORE_FILE"
 sudo ipset restore -! < "$RESTORE_FILE"
 
+# Основной набор мог не восстановиться после ребута — тогда swap уронит скрипт (set -e)
+sudo ipset create "${IPSET_NAME}" hash:net hashsize "$HASHSIZE" maxelem "$MAXELEM" 2>/dev/null || true
+
 sudo ipset swap "${IPSET_NAME}" "${IPSET_NAME}_new"
 sudo ipset destroy "${IPSET_NAME}_new"
 
 # ── Сохранение для восстановления после ребута ──────────────────────────────
 sudo ipset save "${IPSET_NAME}" > /etc/reputation-block/ipset-save
+
+# Boot-источник плагина 10-ipset (пакет ipset-persistent) — дамп ВСЕХ наборов.
+# Без него после ребута iptables-restore упадёт на «Set ... doesn't exist», а 15-ip4tables
+# напечатает «Error: IPv4 rules failed test load» и выйдет с кодом 0 — фильтр не поднимется.
+if [[ -d /etc/iptables ]]; then
+  sudo sh -c 'ipset save > /etc/iptables/ipsets'
+else
+  echo "WARN: /etc/iptables не найден — установите ipset-persistent (плагин 10-ipset)" >&2
+fi
 
 rm -f "$TMP_LIST" "$RESTORE_FILE"
 

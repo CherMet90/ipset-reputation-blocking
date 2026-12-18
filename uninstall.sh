@@ -41,3 +41,6 @@ echo "  sudo iptables -L INPUT -n --line-numbers | grep -E 'whitelist|${IPSET_NA
 echo "  sudo iptables -D INPUT <number>  (for each matching rule, starting from highest number)"
 echo "  sudo iptables -F BLOCKLIST_LOG_DROP && sudo iptables -X BLOCKLIST_LOG_DROP"
 echo "  sudo netfilter-persistent save"
+echo ""
+echo "NOTE: dump /etc/iptables/ipsets is NOT removed (may contain other sets). Check manually:"
+echo "  cat /etc/iptables/ipsets"

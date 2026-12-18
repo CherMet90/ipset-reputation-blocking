@@ -27,7 +27,7 @@ INSTALL_DIR="/etc/reputation-block"
 BIN_DIR="/usr/local/sbin"
 
 echo ">>> Installing packages..."
-apt update -qq && apt install -y -qq ipset curl
+apt update -qq && DEBIAN_FRONTEND=noninteractive apt install -y -qq ipset curl ipset-persistent
 
 echo ">>> Copying config and script..."
 mkdir -p "$INSTALL_DIR"
