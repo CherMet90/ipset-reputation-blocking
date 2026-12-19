@@ -1,57 +1,25 @@
-# rules.v4.example — шаблон фильтра INPUT для связки с ipset-репутацией.
+# rules.v4.example — минимальный шаблон: только блокировка по ipset-набору.
+# Заменяет таблицу *filter целиком: только хост без своих правил (README, сценарий 1);
+# есть свои правила/цепочки (Docker, ufw, fail2ban) — см. README, сценарий 2.
+#
 # Применение:
 #   sudo sh -c 'iptables-restore --test < rules.v4.example'   # обязательный тест
 #   sudo sh -c 'iptables-restore < rules.v4.example'
 #   sudo netfilter-persistent save
 #
-# Требования:
-#   - установлен ipset-persistent (плагин 10-ipset восстанавливает наборы из /etc/iptables/ipsets
-#     ДО загрузки правил; плагин 15-ip4tables — пакет iptables-persistent — грузит этот файл);
-#   - наборы в ядре уже существуют (иначе restore упадёт: «Set ... doesn't exist»):
-#     reputation_blocklist создаёт install.sh/update-blocklist.sh; custom_blocklist — вручную:
-#       sudo ipset create custom_blocklist hash:net    (и добавьте адреса)
-#
-# Плейсхолдеры (замените на свои; строки <...> целиком):
-#   <peer-ip>      — адрес пира, с которым держите туннель/управление (IKE/NAT-T 500,4500 + SSH)
-#   <admin-ip-1/2> — админские адреса SSH
-#   <set-reputation>, <set-custom> — имена наборов (reputation_blocklist, custom_blocklist)
-#   <vpn-iface>    — интерфейс туннеля (xfrm-*, tun*, gre*) для MSS clamp
-#
-# ⚠️ ВНИМАНИЕ: перед применением — echo "$SSH_CONNECTION"; ваш текущий адрес ДОЛЖЕН быть
-# среди SSH-allow, иначе после restore потеряете доступ.
-#
-# Порядок INPUT: доверенное (lo, peer 500/4500, SSH админов) → репутация (любые порты,
-# включая установленные сессии из списка) → RELATED,ESTABLISHED → icmp → открытые сервисы
-# (443). Доверенное ВЫШЕ репутации: попадание адреса пира/админа в список не оборвёт
-# туннель/доступ. Set-правила ДО ACCEPT сервисов: иначе блокировка 443 не работает.
-#
-# Блок *mangle (MSS clamp) нужен, если хост стоит за IPsec/VPN-туннелем; иначе удалите
-# блок целиком (вместе с интерфейсом <vpn-iface>).
+# Политика INPUT — ACCEPT: шаблон ничего не открывает и не закрывает, только дропает источники
+# из reputation_blocklist. SSH, IPsec, 443 и прочее — своими правилами (или сценарий 2).
+# Наборы reputation_blocklist и whitelist создаёт install.sh; нужны ipset-persistent + iptables-persistent.
 
-*mangle
-:PREROUTING ACCEPT [0:0]
+*filter
 :INPUT ACCEPT [0:0]
 :FORWARD ACCEPT [0:0]
 :OUTPUT ACCEPT [0:0]
-:POSTROUTING ACCEPT [0:0]
--A POSTROUTING -o <vpn-iface> -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
-COMMIT
-
-*filter
-:INPUT DROP [0:0]
-:FORWARD DROP [0:0]
-:OUTPUT ACCEPT [0:0]
 :BLOCKLIST_LOG_DROP - [0:0]
--A INPUT -i lo -j ACCEPT
--A INPUT -s <peer-ip>/32 -p udp -m multiport --dports 500,4500 -j ACCEPT
--A INPUT -s <admin-ip-1>/32 -p tcp -m tcp --dport 22 -j ACCEPT
--A INPUT -s <admin-ip-2>/32 -p tcp -m tcp --dport 22 -j ACCEPT
--A INPUT -s <peer-ip>/32 -p tcp -m tcp --dport 22 -j ACCEPT
--A INPUT -m set --match-set <set-reputation> src -j BLOCKLIST_LOG_DROP
--A INPUT -m set --match-set <set-custom> src -j BLOCKLIST_LOG_DROP
--A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
--A INPUT -p icmp -m icmp --icmp-type 8 -j ACCEPT
--A INPUT -p tcp -m tcp --dport 443 -m conntrack --ctstate NEW -j ACCEPT
+# При необходимости будущие точечные доступы INPUT (ssh, ipsec и т.п.) вставлять до блокировки
+-A INPUT -m set --match-set whitelist src -j ACCEPT
+-A INPUT -m set --match-set reputation_blocklist src -j BLOCKLIST_LOG_DROP
+# Публичные доступы вставлять после цепочки блокировки
 -A BLOCKLIST_LOG_DROP -m conntrack --ctstate NEW -m limit --limit 1/min -j LOG --log-prefix "IPTABLES-REPBLOCK: "
 -A BLOCKLIST_LOG_DROP -j DROP
 COMMIT

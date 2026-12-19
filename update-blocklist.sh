@@ -23,10 +23,9 @@ sudo ipset destroy "${IPSET_NAME}_new" 2>/dev/null || true
 
 > "$TMP_LIST"
 
-# ── Проверенные источники (формат подтверждён на 2026-06-04) ────────────────
-# Если формат изменится — обновим этот скрипт. Не парсим из конфига.
-echo "Fetching from blocklist.de..."
-curl -sf https://lists.blocklist.de/lists/all.txt | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' >> "$TMP_LIST"
+# ── Источники (порядок = приоритет правил блокировки): Spamhaus → Compromised → TorExit ──
+# Порядок отобран на живом трафике; формат источников не парсим из конфига —
+# в config.env только переключатели опциональных фидов (BLOCKLIST_DE, CINS; 0 = выкл).
 
 echo "Fetching from Spamhaus DROP..."
 curl -sf https://www.spamhaus.org/drop/drop.txt | sed -n 's/^\([0-9.]\+\/[0-9]\+\).*/\1/p' >> "$TMP_LIST"
@@ -34,13 +33,37 @@ curl -sf https://www.spamhaus.org/drop/drop.txt | sed -n 's/^\([0-9.]\+\/[0-9]\+
 echo "Fetching from Emerging Threats..."
 curl -sf https://rules.emergingthreats.net/blockrules/compromised-ips.txt | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' >> "$TMP_LIST"
 
-UNIQUE_COUNT=$(sort -u "$TMP_LIST" | wc -l)
+# Tor exit nodes: SecOps-зеркало (torproject отдаёт 401, firehol зависает).
+# В списке есть IPv6 (~1000 строк), а набор hash:net = family inet — берём только IPv4.
+echo "Fetching from Tor exit nodes (SecOps mirror)..."
+curl -sf https://raw.githubusercontent.com/SecOps-Institute/Tor-IP-Addresses/master/tor-exit-nodes.lst | grep -xE '([0-9]{1,3}\.){3}[0-9]{1,3}' >> "$TMP_LIST"
+# У .lst нет завершающего новой строки — закрываем её, иначе следующий источник склеится
+echo >> "$TMP_LIST"
+
+# ── Опциональные generic-фиды (включаются в config.env; по умолчанию выкл) ───
+if [[ "${BLOCKLIST_DE:-0}" == "1" ]]; then
+  echo "Fetching from blocklist.de (optional)..."
+  curl -sf https://lists.blocklist.de/lists/all.txt | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' >> "$TMP_LIST"
+fi
+
+if [[ "${CINS:-0}" == "1" ]]; then
+  echo "Fetching from CINS Army (optional)..."
+  curl -sf https://cinsscore.com/list/ci-badguys.txt | grep -xE '([0-9]{1,3}\.){3}[0-9]{1,3}' >> "$TMP_LIST"
+fi
+
+UNIQUE_COUNT=$(sort -u "$TMP_LIST" | awk 'NF' | wc -l)
 echo "Total unique IPs/CIDRs: $UNIQUE_COUNT"
+
+if [[ "$UNIQUE_COUNT" -eq 0 ]]; then
+  echo "ERROR: no entries fetched — aborting, ${IPSET_NAME} left untouched" >&2
+  rm -f "$TMP_LIST"
+  exit 1
+fi
 
 # ── Атомарная подмена ───────────────────────────────────────────────────────
 sudo ipset create "${IPSET_NAME}_new" hash:net hashsize "$HASHSIZE" maxelem "$MAXELEM"
 
-sort -u "$TMP_LIST" | awk '{print "add '"${IPSET_NAME}_new"' " $0}' > "$RESTORE_FILE"
+sort -u "$TMP_LIST" | awk 'NF {print "add '"${IPSET_NAME}_new"' " $0}' > "$RESTORE_FILE"
 sudo ipset restore -! < "$RESTORE_FILE"
 
 # Основной набор мог не восстановиться после ребута — тогда swap уронит скрипт (set -e)

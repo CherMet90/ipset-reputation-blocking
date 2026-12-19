@@ -1,179 +1,108 @@
-# Репутационная блокировка IP с помощью ipset + iptables
+# Репутационная блокировка IP (ipset + iptables)
 
-Простой и переносимый набор для защиты открытых портов (например, 443) с использованием готовых репутационных списков.
+Публичные списки «плохих» IP-адресов (Spamhaus DROP, Emerging Threats compromised, Tor exit;
+по желанию — blocklist.de и CINS) раз в сутки скачиваются, склеиваются в один набор и атомарно
+подменяют набор адресов в ядре Linux — работающая блокировка при этом не прерывается. Правило
+межсетевого экрана сверяет с этим набором адрес каждого нового входящего соединения: совпало —
+пакет отброшен, в лог добавлена строка. Набор и его снимок сохраняются на диск, чтобы после
+перезагрузки блокировка поднялась сама.
 
-- **Три надёжных источника**: blocklist.de, Spamhaus DROP, Emerging Threats.
-- **Атомарное обновление** ipset без разрывов.
-- **Переживает ребут**: `ipset-persistent` (плагин `10-ipset`) восстанавливает наборы из `/etc/iptables/ipsets` до загрузки правил; скрипт обновления сам синхронизирует этот дамп.
-- **Логирование** только новых соединений с ограничением частоты.
+## Типовой сценарий использования
 
-## Быстрый старт
+Общий этап — до выбора варианта:
 
 ```bash
-cd ~
 git clone https://github.com/CherMet90/ipset-reputation-blocking.git
-cd ipset-reputation-blocking
-chmod +x install.sh
-sudo ./install.sh
+cd ipset-reputation-blocking && sudo ./install.sh   # 1-й запуск: создаёт config.env
+sudo nano config.env                                # whitelist, доп. фиды
+sudo ./install.sh                                   # установка
+sudo /usr/local/sbin/update-blocklist.sh            # обновить сейчас; по cron — ежедневно
 ```
+Далее два сценария в зависимости от состояния iptables конкретной машины
 
-При первом запуске `install.sh` скопирует `config.env.example` → `config.env` и попросит отредактировать его под себя (порты, белый список IP). Откройте и настройте:
-
-```bash
-sudo nano config.env
-# или: sudo vi config.env
-```
-
-После правок запустите `install.sh` ещё раз:
-
-```bash
-sudo ./install.sh
-```
-
-Далее — примените правила iptables (см. раздел «Интеграция iptables»).
-
-## Автозагрузка после ребута (обязательно)
-
-Правила, ссылающиеся на ipset, не переживут ребут без плагинов `netfilter-persistent`:
-
-- `ipset-persistent` — плагин `10-ipset`: восстанавливает наборы из `/etc/iptables/ipsets` **до** загрузки правил;
-- `iptables-persistent` — плагин `15-ip4tables`: загружает `/etc/iptables/rules.v4` (и `rules.v6`).
-
-Порядок плагинов `10-ipset` → `15-ip4tables` критичен: если наборов в ядре ещё нет,
-`iptables-restore` падает с `Set reputation_blocklist doesn't exist` и правила не загружаются.
-
-`install.sh` ставит `ipset-persistent` (тянет `netfilter-persistent`). `iptables-persistent`
-поставьте сами, если он ещё не установлен:
-
-```bash
-sudo apt install iptables-persistent
-```
-
-Сохранение текущего состояния (правила + наборы):
-
-```bash
-sudo netfilter-persistent save
-```
-
-`update-blocklist.sh` после каждого обновления сам перезаписывает `/etc/iptables/ipsets`
-(дамп всех наборов) — ночной cron держит boot-снимок актуальным.
-
-⚠️ **Тихий провал 15-ip4tables.** При `IPTABLES_TEST_RULESET=yes` (значение по умолчанию в
-`/etc/default/netfilter-persistent`) плагин при ошибке печатает
-`Error: IPv4 rules failed test load. New rules NOT loaded` и делает `return` — статус выхода 0
-(`echo`). `netfilter-persistent.service` при этом = `success`, а правил в ядре нет: INPUT открыт.
-После каждого ребута проверяйте:
-
-```bash
-sudo ipset list -n                     # наборы на месте (reputation_blocklist, ...)
-sudo iptables -S INPUT | head -1       # должно быть: -P INPUT DROP
-sudo journalctl -b -u netfilter-persistent --no-pager
-```
-
-## Интеграция iptables
-
-Цепочка логгирования дропов (создаётся один раз)
-```
-sudo iptables -N BLOCKLIST_LOG_DROP
-sudo iptables -A BLOCKLIST_LOG_DROP -m conntrack --ctstate NEW -m limit --limit 1/min --limit-burst 5 -j LOG --log-prefix "IPTABLES-REPBLOCK: " --log-level 4
-sudo iptables -A BLOCKLIST_LOG_DROP -j DROP
-```
-
-Правила INPUT. Порядок важен:
-
-1. **Доверенное — выше всего**: `lo`, адреса пира (IKE/NAT-T), админские адреса SSH. Если адрес
-   пира/админа попадёт в репутационный список (ложные срабатывания бывают), он не должен оборвать
-   туннель/доступ.
-2. **Set-правила** — до `RELATED,ESTABLISHED` и до ACCEPT сервисов: режем любые порты, включая
-   уже установленные сессии с адресов из списков.
-3. **`RELATED,ESTABLISHED`**.
-4. **Открытые сервисы** (443 и т.д.).
-
-Порядок «сначала `--dport 443 -j ACCEPT`, потом set-правило» — ошибка: трафик на 443 до
-set-правила не доходит, блокировка 443 не работает.
-
-```
-sudo iptables -A INPUT -i lo -j ACCEPT
-sudo iptables -A INPUT -s <peer-ip> -p udp -m multiport --dports 500,4500 -j ACCEPT
-sudo iptables -A INPUT -s <admin-ip> -p tcp --dport 22 -j ACCEPT
-sudo iptables -A INPUT -m set --match-set whitelist src -j ACCEPT
-sudo iptables -A INPUT -m set --match-set reputation_blocklist src -j BLOCKLIST_LOG_DROP
-sudo iptables -A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
-sudo iptables -A INPUT -p icmp --icmp-type 8 -j ACCEPT
-sudo iptables -A INPUT -p tcp --dport 443 -m conntrack --ctstate NEW -j ACCEPT
-```
-
-(Правило `whitelist` — только если набор создан: он появляется, когда `WHITELIST` в
-`config.env` не пуст.)
-
-Готовый шаблон с политикой DROP — `rules.v4.example`. Замените плейсхолдеры `<peer-ip>`,
-`<admin-ip>`, при необходимости уберите лишнее; ⚠️ перед применением сверьте свой текущий
-адрес (`echo "$SSH_CONNECTION"`) — он должен быть в SSH-allow, иначе оборвёте себе доступ:
+### Сценарий 1 — iptables пуст
 
 ```bash
 sudo sh -c 'iptables-restore --test < rules.v4.example' && sudo sh -c 'iptables-restore < rules.v4.example'
 sudo netfilter-persistent save
 ```
 
-## Логирование
+- `WHITELIST` (набор `whitelist`, по умолчанию `127.0.0.1`) уже включён в шаблон: строка
+  `-m set --match-set whitelist src -j ACCEPT` стоит перед блокирующим правилом.
+- шаблон ничего не открывает и не закрывает: SSH, IPsec, 443 — своими правилами (сценарий 2).
 
-Заблокированные соединения пишутся в `/var/log/iptables-repblock.log` (ротация по logrotate по умолчанию).
-
-Просмотр в реальном времени:
-
-```bash
-sudo tail -f /var/log/iptables-repblock.log
-```
-
-## Проверка работы
-
-- Посмотреть размер набора: `sudo ipset list reputation_blocklist | head`
-- Статистика iptables: `sudo iptables -L INPUT -n -v`
-- Протестировать блокировку (добавьте свой IP в набор, стукните по порту, удалите):
+### Сценарий 2 — на хосте уже есть свои правила/цепочки
 
 ```bash
-sudo ipset add reputation_blocklist <YOUR_IP>
-# попробуйте подключиться к вашему серверу на защищённый порт
-sudo ipset del reputation_blocklist <YOUR_IP>
-sudo cat /var/log/iptables-repblock.log
+# Создаём цепочку для работы блокировки
+sudo iptables -N BLOCKLIST_LOG_DROP
+sudo iptables -A BLOCKLIST_LOG_DROP -m conntrack --ctstate NEW -m limit --limit 1/min --limit-burst 5 \
+  -j LOG --log-prefix "IPTABLES-REPBLOCK: " --log-level 4
+sudo iptables -A BLOCKLIST_LOG_DROP -j DROP
+
+# Выбираем позицию для срабатывания блокировки: после allow доверенных, до ACCEPT сервисов
+sudo iptables -L INPUT -n --line-numbers
+sudo iptables -I INPUT <M> -m set --match-set whitelist src -j ACCEPT
+sudo iptables -I INPUT <N> -m set --match-set reputation_blocklist src -j BLOCKLIST_LOG_DROP
+sudo netfilter-persistent save
 ```
 
-- проверить крон
+- Docker: опубликованные порты контейнеров идут через `FORWARD`/`DOCKER-USER` мимо `INPUT` →
+  `sudo iptables -I DOCKER-USER -m set --match-set reputation_blocklist src -j BLOCKLIST_LOG_DROP`;
+
+После ребута: `sudo ipset list -n` — набор на месте, `sudo iptables -S INPUT | grep reputation_blocklist` — правило на месте.
+
+## Флаги (`/etc/reputation-block/config.env`)
+
+| Флаг | Что делает | По умолчанию |
+|---|---|---|
+| `WHITELIST` | свои IP/подсети, которые не блокируются (набор `whitelist` создаётся всегда) | `127.0.0.1` |
+| `IPSET_NAME` | имя основного набора | `reputation_blocklist` |
+| `MAXELEM` | максимальный размер набора | `65536` |
+| `HASHSIZE` | начальный размер хэш-таблицы | `16384` |
+| `BLOCKLIST_DE` | `1` — добавить фид blocklist.de (атаки за 48 ч) | `0` |
+| `CINS` | `1` — добавить фид CINS Army (top-15 000) | `0` |
+
+`PORTS`, `LOG_PREFIX`, `LOG_FILE` из `config.env.example` скриптами не читаются — значения
+зашиты в `install.sh` и `rules.v4.example`.
+
+## Схема
 
 ```
-ls -la /etc/cron.daily/update-blocklist
+источники: Spamhaus DROP, ET compromised, Tor exit, опц. blocklist.de/CINS
+        │
+        ▼
+update-blocklist.sh ──► временный набор ──► swap ──► ipset «reputation_blocklist» (ядро)
+        │                                                   │
+        │                                                   ├──► /etc/reputation-block/ipset-save
+        │                                                   └──► /etc/iptables/ipsets
+        │                                                                      │
+        │                                             после ребута: плагин 10-ipset
+        ▼                                                                      ▼
+/etc/cron.daily/update-blocklist                    iptables INPUT: -m set --match-set reputation_blocklist src
+                                                                               │
+                                                                               ▼
+                                                      /var/log/iptables-repblock.log
 ```
 
-## Обновление списков
+## Где что лежит
 
-По умолчанию — ежедневно через `/etc/cron.daily/update-blocklist`.
+Код и установка (репозиторий → хост):
 
-Принудительное обновление:
+- `update-blocklist.sh` → `/usr/local/sbin/update-blocklist.sh` — суточное обновление набора
+- `install.sh` — установка компонента на хост
+- `uninstall.sh` — снятие компонента
 
-```bash
-sudo /usr/local/sbin/update-blocklist.sh
-```
+Конфигурация и правила:
 
-Скрипт обновления **атомарен**: создаёт временный набор, загружает в него данные, затем меняет местами с основным. Блокировка работает непрерывно. Если основного набора в ядре нет (не восстановился после ребута), скрипт создаст его перед `swap`. После обновления обновляются оба дампа — `/etc/reputation-block/ipset-save` и `/etc/iptables/ipsets` (boot-источник для `10-ipset`).
+- `config.env.example` → `/etc/reputation-block/config.env` — настройки
+- `rules.v4.example` → `/etc/iptables/rules.v4` — шаблон правил межсетевого экрана
 
-## Удаление
+Данные, расписание, вывод:
 
-```bash
-sudo ./uninstall.sh
-```
+- `/etc/reputation-block/ipset-save` — снимок набора, собственный формат
+- `/etc/iptables/ipsets` — снимок набора для автозагрузки после ребута (плагин `10-ipset`)
+- `/etc/cron.daily/update-blocklist` — ежедневный запуск обновления
+- `/var/log/iptables-repblock.log` — лог отброшенных соединений
 
-Удаляет ipset‑наборы, скрипты, cron, конфиги в `/etc/reputation-block/`. Правила iptables удалите вручную (или оставьте — они просто перестанут срабатывать без ipset). Дамп `/etc/iptables/ipsets` не удаляется (в нём могут быть чужие наборы) — проверьте вручную.
-
-## Ограничения
-
-- Защищает только от IP из репутационных списков (~26 000). Не защищает от DDoS с «чистых» адресов.
-- Не заменяет полноценную IDS/IPS.
-- Логируются только первые пакеты новых соединений (защита от переполнения логов).
-
----
-
-**Источники списков:**
-
-- [blocklist.de](https://www.blocklist.de/en/api.html)
-- [Spamhaus DROP](https://www.spamhaus.org/drop/)
-- [Emerging Threats compromised IPs](https://rules.emergingthreats.net/blockrules/compromised-ips.txt)
+Справочно: `CHANGELOG.md` — история версий.

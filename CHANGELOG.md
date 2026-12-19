@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.2.0] – 2026-12-19
+### Changed
+- `update-blocklist.sh`: измененён список базовых источников: Spamhaus DROP + Emerging Threats compromised +
+  Tor exit nodes (SecOps mirror)
+- Tor exit: берутся только IPv4-строки (список содержит IPv6, набор `hash:net` = `family inet`)
+- `install.sh`: больше не ставит `ipset-persistent` молча — проверяет триплет
+  (`netfilter-persistent`, `ipset-persistent`, `iptables-persistent`) и предлагает установить
+  недостающие (интерактивный запрос; при отказе — подсказка команды)
+- переработан README
+- переработан `rules.v4.example`: только блокировка по `reputation_blocklist`/`whitelist`
+  при политике `INPUT ACCEPT`; убраны allow-правила SSH/IPsec/443, `*mangle` (MSS clamp),
+  политика `DROP`, плейсхолдеры
+- `install.sh` + `config.env.example`: набор `whitelist` создаётся всегда, `WHITELIST`
+  по умолчанию — `127.0.0.1` (набор существует без ручной настройки)
+
+### Fixed
+- `rules.v4.example`: добавлено правило `-m set --match-set whitelist src -j ACCEPT` — набор из
+  `WHITELIST` не использовался в варианте 1 (чистые iptables, шаблон целиком)
+
+### Added
+- Опциональные generic-фиды в `config.env`: `BLOCKLIST_DE=1` (blocklist.de, атаки за 48 ч) и
+  `CINS=1` (CI Army, top-15 000); по умолчанию оба выключены
+- `update-blocklist.sh`: защита от пустого набора — при 0 записей скрипт завершается с ошибкой,
+  не подменяя ipset
+
 ## [1.1.0] – 2026-12-18
 ### Added
 - `rules.v4.example`: шаблон фильтра — политика DROP, доверенные allow выше репутации, `BLOCKLIST_LOG_DROP`, блок `*mangle` с MSS clamp

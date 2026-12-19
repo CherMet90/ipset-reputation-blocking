@@ -1,5 +1,5 @@
 #!/bin/bash
-# install.sh — устанавливает только базовые зависимости и ipset
+# install.sh — базовые зависимости (ipset, curl); про пакеты автозагрузки спрашивает
 # iptables правила НЕ трогает — используйте rules.v4 вручную.
 set -e
 [[ $EUID -ne 0 ]] && { echo "Run as root"; exit 1; }
@@ -26,8 +26,30 @@ HASHSIZE="${HASHSIZE:-16384}"
 INSTALL_DIR="/etc/reputation-block"
 BIN_DIR="/usr/local/sbin"
 
-echo ">>> Installing packages..."
-apt update -qq && DEBIAN_FRONTEND=noninteractive apt install -y -qq ipset curl ipset-persistent
+echo ">>> Installing base packages (ipset, curl)..."
+apt update -qq && DEBIAN_FRONTEND=noninteractive apt install -y -qq ipset curl
+
+# ── Автозагрузка после ребута: триплет пакетов ───────────────────────────────
+# netfilter-persistent — диспетчер (своих плагинов нет);
+# ipset-persistent      — плагин 10-ipset (наборы из /etc/iptables/ipsets ДО правил);
+# iptables-persistent   — плагин 15-ip4tables (правила из /etc/iptables/rules.v4).
+# Порядок 10-ipset → 15-ip4tables критичен: правила ссылаются на наборы (см. README).
+# Ставим не молча: у админа может быть своя схема восстановления при старте.
+MISSING_PERSIST=()
+for pkg in netfilter-persistent ipset-persistent iptables-persistent; do
+    dpkg -s "$pkg" >/dev/null 2>&1 || MISSING_PERSIST+=("$pkg")
+done
+if [[ ${#MISSING_PERSIST[@]} -gt 0 ]]; then
+    echo ">>> Не установлены пакеты автозагрузки: ${MISSING_PERSIST[*]}"
+    echo "    Без них после ребута наборы/правила не восстановятся (README, «Автозагрузка после ребута»)."
+    echo "    Если у вас своя схема восстановления (systemd unit, hooks) — можно отказаться."
+    read -r -p ">>> Установить сейчас? [y/N] " ANSWER || ANSWER=""
+    if [[ "$ANSWER" =~ ^[Yy]$ ]]; then
+        DEBIAN_FRONTEND=noninteractive apt install -y -qq "${MISSING_PERSIST[@]}"
+    else
+        echo ">>> Пропущено. Установить позже: sudo apt install ${MISSING_PERSIST[*]}"
+    fi
+fi
 
 echo ">>> Copying config and script..."
 mkdir -p "$INSTALL_DIR"
@@ -64,12 +86,10 @@ EOL
 
 echo ">>> Creating ipset (if not exists)..."
 ipset create "$IPSET_NAME" hash:net hashsize "$HASHSIZE" maxelem "$MAXELEM" 2>/dev/null || true
-if [[ -n "$WHITELIST" ]]; then
-    ipset create whitelist hash:net 2>/dev/null || true
-    for ip in $WHITELIST; do
-        ipset add whitelist "$ip" 2>/dev/null || true
-    done
-fi
+ipset create whitelist hash:net 2>/dev/null || true
+for ip in $WHITELIST; do
+    ipset add whitelist "$ip" 2>/dev/null || true
+done
 
 echo ">>> Setting up daily cron..."
 ln -sf "${BIN_DIR}/update-blocklist.sh" /etc/cron.daily/update-blocklist
