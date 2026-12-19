@@ -1,0 +1,5 @@
+#!/bin/sh
+# pre-commit — публичный репозиторий: автопроверка обезличивания перед коммитом.
+# Включение (один раз после клона):
+#   git config core.hooksPath hooks
+exec "$(git rev-parse --show-toplevel)/check-public.sh" --staged

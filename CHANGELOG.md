@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+### Added
+- `AGENTS.md` — правило публичного репозитория: всё, что попадает в git, должно быть обезличено
+  (без локальных путей, внутренних хостов и ссылок на документы вне репозитория)
+- `check-public.sh` — проверка отслеживаемых файлов на признаки внутренних данных
+  (`--staged` — проверка индекса); CI: `.github/workflows/public-check.yml`
+- `hooks/pre-commit` — локальный хук с той же проверкой (`git config core.hooksPath hooks`)
+- `.gitignore`: запрещены к добавлению файлы-заметки (TODO) и бэкапы (`*.bak`, `*.bak-*`)
+
 ## [1.2.0] – 2026-12-19
 ### Changed
 - `update-blocklist.sh`: измененён список базовых источников: Spamhaus DROP + Emerging Threats compromised +

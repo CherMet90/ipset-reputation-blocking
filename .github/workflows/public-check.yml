@@ -1,0 +1,16 @@
+name: public-check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  public-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Проверка обезличивания
+        run: bash check-public.sh

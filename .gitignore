@@ -1,1 +1,4 @@
 config.env
+TODO.md
+*.bak
+*.bak-*
